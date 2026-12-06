@@ -1,0 +1,115 @@
+name: macOS
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  universal:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache JUCE sources and ccache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ github.workspace }}/build/_deps
+            ~/Library/Caches/ccache
+          key: juce-9.0.6-${{ runner.os }}-ccache-v1
+
+      - name: Tools
+        run: |
+          if ! command -v ninja >/dev/null 2>&1; then brew install ninja; fi
+          if ! command -v ccache >/dev/null 2>&1; then brew install ccache; fi
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build
+        run: cmake --build build --parallel 3
+
+      - name: Unit tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Render audition demos
+        run: |
+          mkdir -p demos
+          ./build/ChordsmithRender --demos demos
+          if command -v ffmpeg >/dev/null 2>&1; then
+            for wav in demos/*.wav; do
+              ffmpeg -y -loglevel error -i "$wav" -codec:a libmp3lame -qscale:a 4 "${wav%.wav}.mp3"
+            done
+          fi
+
+      - name: pluginval
+        run: |
+          curl -fsSL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip
+          unzip -q -o pluginval.zip
+          PLUGIN="$(find build -name 'Chordsmith.vst3' -type d | head -n 1)"
+          echo "Validating $PLUGIN"
+          BIN="$(find . -path '*pluginval*' -type f -name pluginval | head -n 1)"
+          if [ -z "$BIN" ]; then
+            BIN="$(find . -name pluginval -type f | head -n 1)"
+          fi
+          echo "pluginval binary: $BIN"
+          "$BIN" --strictness-level 5 --skip-gui-tests --validate-in-process --timeout-ms 180000 "$PLUGIN"
+
+      - name: Stage bundles
+        run: |
+          mkdir -p dist/demos
+          VST3="$(find build -name 'Chordsmith.vst3' -type d | head -n 1)"
+          AU="$(find build -name 'Chordsmith.component' -type d | head -n 1)"
+          APP="$(find build -name 'Chordsmith.app' -type d | head -n 1)"
+          cp -R "$VST3" dist/Chordsmith.vst3
+          cp -R "$AU" dist/Chordsmith.component
+          cp -R "$APP" dist/Chordsmith.app
+          cp demos/* dist/demos/ || true
+          cp README.md LICENSES.md LICENSE dist/
+
+      - name: Check signing secrets
+        id: sign
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$MACOS_CERT_P12_BASE64" ] && [ -n "$MACOS_CERT_PASSWORD" ] && [ -n "$APPLE_API_KEY_P8_BASE64" ] && [ -n "$APPLE_API_KEY_ID" ] && [ -n "$APPLE_API_ISSUER_ID" ] && [ -n "$APPLE_TEAM_ID" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Signing secrets are not all present. Uploading an unsigned build."
+          fi
+
+      - name: Sign and notarize
+        if: steps.sign.outputs.enabled == 'true'
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: bash scripts/sign-and-notarize.sh
+
+      - name: Zip artifact
+        run: |
+          cd dist
+          zip -r -q -y ../Chordsmith-macOS-universal.zip .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Chordsmith-macOS-universal
+          path: Chordsmith-macOS-universal.zip
+          if-no-files-found: error

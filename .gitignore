@@ -1,0 +1,15 @@
+build/
+build-*/
+cmake-build-*/
+.cache/
+.DS_Store
+*.user
+*.wav
+!demos/*.mp3
+compile_commands.json
+.idea/
+.vscode/
+dist/
+*.p12
+*.p8
+AuthKey*.p8
