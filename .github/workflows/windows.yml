@@ -1,0 +1,86 @@
+name: Windows
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: windows-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  x64:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache JUCE sources
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/build/_deps
+          key: juce-9.0.6-${{ runner.os }}-v1
+
+      - name: Configure
+        run: |
+          git config --global core.longpaths true
+          cmake -S . -B build -A x64 -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Unit tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: pluginval
+        run: |
+          $ErrorActionPreference = 'Stop'
+          curl.exe -fsSL --retry 5 --retry-delay 2 -o pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip
+          Expand-Archive -Path pluginval.zip -DestinationPath pluginval -Force
+          $bin = Get-ChildItem -Path pluginval -Recurse -Filter pluginval.exe | Select-Object -First 1
+          if (-not $bin) { throw "pluginval.exe was not found in pluginval_Windows.zip" }
+          $plugin = Get-ChildItem -Path build -Recurse -Directory -Filter Chordsmith.vst3 |
+            Where-Object { $_.FullName -like '*Chordsmith_artefacts*' -and $_.FullName -like '*\Release\*' } |
+            Select-Object -First 1
+          if (-not $plugin) { throw "Chordsmith.vst3 was not found in the Release artefacts" }
+          Write-Host "Validating $($plugin.FullName)"
+          Write-Host "pluginval binary: $($bin.FullName)"
+          & $bin.FullName --strictness-level 5 --skip-gui-tests --validate-in-process --timeout-ms 180000 $plugin.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage bundles
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $plugin = Get-ChildItem -Path build -Recurse -Directory -Filter Chordsmith.vst3 |
+            Where-Object { $_.FullName -like '*Chordsmith_artefacts*' -and $_.FullName -like '*\Release\*' } |
+            Select-Object -First 1
+          if (-not $plugin) { throw "Chordsmith.vst3 was not found in the Release artefacts" }
+          Copy-Item -Path $plugin.FullName -Destination dist -Recurse
+          $exe = Get-ChildItem -Path build -Recurse -File -Filter Chordsmith.exe |
+            Where-Object { $_.FullName -like '*Standalone*' -and $_.FullName -like '*\Release\*' } |
+            Select-Object -First 1
+          if ($exe) {
+            Copy-Item -Path $exe.FullName -Destination dist
+            Write-Host "Staged standalone $($exe.FullName)"
+          } else {
+            Write-Host "Standalone Chordsmith.exe was not built; the zip will not include it."
+          }
+          Copy-Item README.md, LICENSES.md, LICENSE, packaging\INSTALL-WINDOWS.txt -Destination dist
+          foreach ($required in @('dist\Chordsmith.vst3', 'dist\README.md', 'dist\LICENSES.md', 'dist\LICENSE', 'dist\INSTALL-WINDOWS.txt')) {
+            if (-not (Test-Path $required)) { throw "Missing staged file: $required" }
+          }
+          Get-ChildItem -Path dist -Recurse | Select-Object -ExpandProperty FullName
+
+      - name: Zip artifact
+        run: tar.exe -a -c -f Chordsmith-Windows-x64.zip -C dist .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Chordsmith-Windows-x64
+          path: Chordsmith-Windows-x64.zip
+          if-no-files-found: error

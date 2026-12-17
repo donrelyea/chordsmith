@@ -11,6 +11,19 @@ MIDI output on. The handoff is a real `.mid` file: drag the handle, or press
 
 Reason is a trademark of Reason Studios. Chordsmith is an independent project and is not affiliated with, endorsed by, or sponsored by Reason Studios.
 
+## Downloads / Testing
+
+Prebuilt macOS universal and Windows x64 builds are on the
+[latest GitHub Release](https://github.com/donrelyea/chordsmith/releases/latest).
+The downloads are public. A GitHub account is not required.
+
+- `Chordsmith-macOS-universal.zip` — VST3, Audio Unit, and standalone app
+- `Chordsmith-Windows-x64.zip` — VST3 and standalone `Chordsmith.exe`
+
+On Windows, copy the `Chordsmith.vst3` folder to
+`C:\Program Files\Common Files\VST3\`, then rescan plug-ins in the DAW.
+`INSTALL-WINDOWS.txt` in that zip repeats these steps. macOS paths are below.
+
 ## Install in Reason 13
 
 1. Copy `Chordsmith.vst3` to `~/Library/Audio/Plug-Ins/VST3/`.
@@ -127,11 +140,21 @@ cmake -S . -B build -G Ninja \
 cmake --build build --parallel
 ```
 
-Products land under `build/Chordsmith_artefacts/Release/`:
+Windows x64, with the Visual Studio generator:
+
+```bash
+cmake -S . -B build -A x64
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
+```
+
+On macOS, products land under `build/Chordsmith_artefacts/Release/`:
 
 - `VST3/Chordsmith.vst3`
 - `AU/Chordsmith.component`
 - `Standalone/Chordsmith.app`
+
+On Windows that folder holds `VST3/Chordsmith.vst3` and `Standalone/Chordsmith.exe`.
 
 ## Tests
 
@@ -153,9 +176,19 @@ job), and uploads `Chordsmith-macOS-universal.zip`.
 Download it from the workflow run's **Artifacts** section. The zip contains
 the plugin bundles, `demos/`, and this README.
 
-JUCE sources are cached between runs. The compile itself uses ccache when it
-is installed. The job is capped at 45 minutes and builds with three parallel
-jobs.
+`.github/workflows/windows.yml` builds the Windows x64 VST3 and standalone
+with MSVC, runs the same unit tests, runs pluginval 1.0.4 at strictness 5
+(GUI tests skipped, in process), and uploads `Chordsmith-Windows-x64.zip`.
+
+`.github/workflows/release.yml` runs when a `v*` tag is pushed, and when
+someone dispatches it with a tag. It builds the macOS universal zip and the
+Windows x64 zip, signs and notarizes the macOS bundles with the same step and
+secrets as the macOS workflow, and publishes both zips on the GitHub Release
+for that tag.
+
+JUCE sources are cached between runs. On macOS the compile uses ccache when it
+is installed. The macOS job is capped at 45 minutes and builds with three
+parallel jobs.
 
 ### Signing secrets
 

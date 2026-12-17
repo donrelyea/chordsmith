@@ -52,3 +52,4 @@ delay written for this plugin.
 - pluginval, used only in CI, is GPL. It is downloaded at build time and is
   not linked into Chordsmith.
 - The macOS workflow uses GitHub Actions, CMake, Ninja, and ccache.
+- The Windows workflow uses GitHub Actions, CMake, and MSVC.

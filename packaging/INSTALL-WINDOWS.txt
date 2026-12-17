@@ -1,0 +1,20 @@
+Chordsmith for Windows (x64)
+
+Copy the Chordsmith.vst3 folder into:
+
+    C:\Program Files\Common Files\VST3\
+
+Copy the whole folder. It has to stay named Chordsmith.vst3. Writing to that
+directory needs administrator permission.
+
+Then rescan plug-ins in your DAW. Chordsmith is an instrument.
+
+Chordsmith.exe, if this zip includes it, is the standalone instrument. Run
+that program directly. Do not put it in the VST3 folder.
+
+If the plug-in or the standalone fails to load because a Visual C++ runtime
+DLL is missing, install the Microsoft Visual C++ Redistributable for Visual
+Studio 2015-2022 (x64).
+
+This build is free software under the GNU AGPLv3. See README.md and
+LICENSES.md. Source: https://github.com/donrelyea/chordsmith
