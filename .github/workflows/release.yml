@@ -233,6 +233,13 @@ jobs:
     needs: [tag, macos, windows]
     runs-on: ubuntu-latest
     steps:
+      # gh release --verify-tag runs git. Without a checkout it fails with
+      # "failed to run git: fatal: not a git repository".
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.tag.outputs.tag }}
+          fetch-depth: 1
+
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -240,6 +247,7 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.tag.outputs.tag }}
         run: |
           set -euo pipefail
@@ -300,18 +308,18 @@ jobs:
           This release is built from the \`${RELEASE_TAG}\` source. Chordsmith is free software under the GNU AGPLv3. See LICENSES.md in either zip.
           EOF
 
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" \
+          if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" --repo "$GH_REPO" \
               release-assets/Chordsmith-macOS-universal.zip \
               release-assets/Chordsmith-Windows-x64.zip \
               --clobber
-            gh release edit "$RELEASE_TAG" \
+            gh release edit "$RELEASE_TAG" --repo "$GH_REPO" \
               --latest \
               --draft=false \
               --title "Chordsmith $RELEASE_TAG" \
               --notes-file "$NOTES"
           else
-            gh release create "$RELEASE_TAG" \
+            gh release create "$RELEASE_TAG" --repo "$GH_REPO" \
               --verify-tag \
               --latest \
               --title "Chordsmith $RELEASE_TAG" \
