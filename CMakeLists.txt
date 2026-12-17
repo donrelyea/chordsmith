@@ -10,6 +10,17 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
+if(MSVC)
+    # Windows headers define min/max macros unless NOMINMAX is set. /utf-8 keeps
+    # the degree and half-diminished roman-numeral symbols intact, /bigobj covers
+    # plugin files that include the JUCE GUI, and /Zc:__cplusplus reports C++17.
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
+    add_compile_options(
+        $<$<COMPILE_LANGUAGE:CXX>:/utf-8>
+        $<$<COMPILE_LANGUAGE:CXX>:/bigobj>
+        $<$<COMPILE_LANGUAGE:CXX>:/Zc:__cplusplus>)
+endif()
+
 add_library(chordsmith_engine STATIC
     Source/Theory/MusicTheory.cpp
     Source/Midi/MidiFileWriter.cpp

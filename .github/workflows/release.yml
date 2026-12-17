@@ -1,0 +1,321 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to publish, for example v1.0.0. The tag must already exist."
+        required: true
+        type: string
+
+# contents: write publishes the GitHub Release. actions: write uploads and
+# downloads the macOS and Windows zip artifacts inside this workflow.
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Resolve tag
+        id: tag
+        env:
+          RELEASE_TAG_INPUT: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$RELEASE_TAG_INPUT"
+          else
+            TAG="$GITHUB_REF_NAME"
+          fi
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9A-Za-z._+-]+$'; then
+            echo "Tag must look like v1.0.0" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  macos:
+    needs: tag
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.tag.outputs.tag }}
+
+      - name: Cache JUCE sources and ccache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ github.workspace }}/build/_deps
+            ~/Library/Caches/ccache
+          key: juce-9.0.6-${{ runner.os }}-ccache-v1
+
+      - name: Tools
+        run: |
+          if ! command -v ninja >/dev/null 2>&1; then brew install ninja; fi
+          if ! command -v ccache >/dev/null 2>&1; then brew install ccache; fi
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build
+        run: cmake --build build --parallel 3
+
+      - name: Unit tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Render audition demos
+        run: |
+          mkdir -p demos
+          ./build/ChordsmithRender --demos demos
+          if command -v ffmpeg >/dev/null 2>&1; then
+            for wav in demos/*.wav; do
+              ffmpeg -y -loglevel error -i "$wav" -codec:a libmp3lame -qscale:a 4 "${wav%.wav}.mp3"
+            done
+          fi
+
+      - name: pluginval
+        run: |
+          curl -fsSL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip
+          unzip -q -o pluginval.zip
+          PLUGIN="$(find build -name 'Chordsmith.vst3' -type d | head -n 1)"
+          echo "Validating $PLUGIN"
+          BIN="$(find . -path '*pluginval*' -type f -name pluginval | head -n 1)"
+          if [ -z "$BIN" ]; then
+            BIN="$(find . -name pluginval -type f | head -n 1)"
+          fi
+          echo "pluginval binary: $BIN"
+          "$BIN" --strictness-level 5 --skip-gui-tests --validate-in-process --timeout-ms 180000 "$PLUGIN"
+
+      - name: Stage bundles
+        run: |
+          mkdir -p dist/demos
+          VST3="$(find build -name 'Chordsmith.vst3' -type d | head -n 1)"
+          AU="$(find build -name 'Chordsmith.component' -type d | head -n 1)"
+          APP="$(find build -name 'Chordsmith.app' -type d | head -n 1)"
+          cp -R "$VST3" dist/Chordsmith.vst3
+          cp -R "$AU" dist/Chordsmith.component
+          cp -R "$APP" dist/Chordsmith.app
+          cp demos/* dist/demos/ || true
+          cp README.md LICENSES.md LICENSE dist/
+
+      - name: Check signing secrets
+        id: sign
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$MACOS_CERT_P12_BASE64" ] && [ -n "$MACOS_CERT_PASSWORD" ] && [ -n "$APPLE_API_KEY_P8_BASE64" ] && [ -n "$APPLE_API_KEY_ID" ] && [ -n "$APPLE_API_ISSUER_ID" ] && [ -n "$APPLE_TEAM_ID" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Signing secrets are not all present. Uploading an unsigned build."
+          fi
+
+      - name: Sign and notarize
+        if: steps.sign.outputs.enabled == 'true'
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: bash scripts/sign-and-notarize.sh
+
+      - name: Zip artifact
+        run: |
+          cd dist
+          zip -r -q -y ../Chordsmith-macOS-universal.zip .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Chordsmith-macOS-universal
+          path: Chordsmith-macOS-universal.zip
+          if-no-files-found: error
+
+  windows:
+    needs: tag
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.tag.outputs.tag }}
+
+      - name: Cache JUCE sources
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/build/_deps
+          key: juce-9.0.6-${{ runner.os }}-v1
+
+      - name: Configure
+        run: |
+          git config --global core.longpaths true
+          cmake -S . -B build -A x64 -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Unit tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: pluginval
+        run: |
+          $ErrorActionPreference = 'Stop'
+          curl.exe -fsSL --retry 5 --retry-delay 2 -o pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip
+          Expand-Archive -Path pluginval.zip -DestinationPath pluginval -Force
+          $bin = Get-ChildItem -Path pluginval -Recurse -Filter pluginval.exe | Select-Object -First 1
+          if (-not $bin) { throw "pluginval.exe was not found in pluginval_Windows.zip" }
+          $plugin = Get-ChildItem -Path build -Recurse -Directory -Filter Chordsmith.vst3 |
+            Where-Object { $_.FullName -like '*Chordsmith_artefacts*' -and $_.FullName -like '*\Release\*' } |
+            Select-Object -First 1
+          if (-not $plugin) { throw "Chordsmith.vst3 was not found in the Release artefacts" }
+          Write-Host "Validating $($plugin.FullName)"
+          Write-Host "pluginval binary: $($bin.FullName)"
+          & $bin.FullName --strictness-level 5 --skip-gui-tests --validate-in-process --timeout-ms 180000 $plugin.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage bundles
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $plugin = Get-ChildItem -Path build -Recurse -Directory -Filter Chordsmith.vst3 |
+            Where-Object { $_.FullName -like '*Chordsmith_artefacts*' -and $_.FullName -like '*\Release\*' } |
+            Select-Object -First 1
+          if (-not $plugin) { throw "Chordsmith.vst3 was not found in the Release artefacts" }
+          Copy-Item -Path $plugin.FullName -Destination dist -Recurse
+          $exe = Get-ChildItem -Path build -Recurse -File -Filter Chordsmith.exe |
+            Where-Object { $_.FullName -like '*Standalone*' -and $_.FullName -like '*\Release\*' } |
+            Select-Object -First 1
+          if ($exe) {
+            Copy-Item -Path $exe.FullName -Destination dist
+            Write-Host "Staged standalone $($exe.FullName)"
+          } else {
+            Write-Host "Standalone Chordsmith.exe was not built; the zip will not include it."
+          }
+          Copy-Item README.md, LICENSES.md, LICENSE, packaging\INSTALL-WINDOWS.txt -Destination dist
+          foreach ($required in @('dist\Chordsmith.vst3', 'dist\README.md', 'dist\LICENSES.md', 'dist\LICENSE', 'dist\INSTALL-WINDOWS.txt')) {
+            if (-not (Test-Path $required)) { throw "Missing staged file: $required" }
+          }
+          Get-ChildItem -Path dist -Recurse | Select-Object -ExpandProperty FullName
+
+      - name: Zip artifact
+        run: tar.exe -a -c -f Chordsmith-Windows-x64.zip -C dist .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Chordsmith-Windows-x64
+          path: Chordsmith-Windows-x64.zip
+          if-no-files-found: error
+
+  publish:
+    needs: [tag, macos, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$RELEASE_TAG" | grep -Eq '^v[0-9A-Za-z._+-]+$'; then
+            echo "Refusing to publish an unexpected tag" >&2
+            exit 1
+          fi
+          MAC="$(find artifacts -name 'Chordsmith-macOS-universal.zip' -type f | head -n 1)"
+          WIN="$(find artifacts -name 'Chordsmith-Windows-x64.zip' -type f | head -n 1)"
+          if [ -z "$MAC" ] || [ -z "$WIN" ]; then
+            echo "Both release zips are required" >&2
+            find artifacts -type f
+            exit 1
+          fi
+          mkdir -p release-assets
+          cp "$MAC" release-assets/Chordsmith-macOS-universal.zip
+          cp "$WIN" release-assets/Chordsmith-Windows-x64.zip
+          echo "macOS zip:"
+          unzip -l release-assets/Chordsmith-macOS-universal.zip
+          echo "Windows zip:"
+          unzip -l release-assets/Chordsmith-Windows-x64.zip
+
+          NOTES="$(mktemp)"
+          cat > "$NOTES" <<EOF
+          ## Chordsmith ${RELEASE_TAG}
+
+          Tester builds for macOS (universal, Apple silicon and Intel) and Windows (x64). Download the zip for your system. These files are on a public GitHub Release, so a GitHub account is not required.
+
+          ### macOS
+
+          Unzip \`Chordsmith-macOS-universal.zip\`.
+
+          1. Copy \`Chordsmith.vst3\` to \`~/Library/Audio/Plug-Ins/VST3/\`. The system folder \`/Library/Audio/Plug-Ins/VST3/\` also works.
+          2. Copy \`Chordsmith.component\` to \`~/Library/Audio/Plug-Ins/Components/\` if you want the Audio Unit.
+          3. \`Chordsmith.app\` is the standalone instrument.
+          4. Rescan plug-ins in the host.
+
+          The macOS zip is signed and notarized when the repository signing secrets are set. If they are not, macOS quarantines the download. In Terminal:
+
+          \`\`\`bash
+          xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/Chordsmith.vst3
+          \`\`\`
+
+          Do the same for the Audio Unit and the app if you copied those too. A stapled build does not need that.
+
+          ### Windows
+
+          Unzip \`Chordsmith-Windows-x64.zip\`.
+
+          1. Copy the \`Chordsmith.vst3\` folder to \`C:\\Program Files\\Common Files\\VST3\\\`. Copy the folder itself, not only the file inside it.
+          2. Rescan plug-ins in the DAW.
+          3. \`Chordsmith.exe\`, if the zip includes it, is the standalone instrument. Run it directly.
+
+          \`INSTALL-WINDOWS.txt\` in the zip repeats these steps.
+
+          ### Source
+
+          This release is built from the \`${RELEASE_TAG}\` source. Chordsmith is free software under the GNU AGPLv3. See LICENSES.md in either zip.
+          EOF
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" \
+              release-assets/Chordsmith-macOS-universal.zip \
+              release-assets/Chordsmith-Windows-x64.zip \
+              --clobber
+            gh release edit "$RELEASE_TAG" \
+              --latest \
+              --draft=false \
+              --title "Chordsmith $RELEASE_TAG" \
+              --notes-file "$NOTES"
+          else
+            gh release create "$RELEASE_TAG" \
+              --verify-tag \
+              --latest \
+              --title "Chordsmith $RELEASE_TAG" \
+              --notes-file "$NOTES" \
+              release-assets/Chordsmith-macOS-universal.zip \
+              release-assets/Chordsmith-Windows-x64.zip
+          fi
