@@ -34,7 +34,9 @@ else()
 endif()
 
 enable_testing()
-add_executable(ChordsmithTests Tests/TestMain.cpp)
+add_executable(ChordsmithTests
+    Tests/TestMain.cpp
+    Source/Ui/WindowPlacement.cpp)
 target_link_libraries(ChordsmithTests PRIVATE chordsmith_engine)
 add_test(NAME theory COMMAND ChordsmithTests)
 
@@ -61,6 +63,14 @@ else()
     set(CHORDSMITH_FORMATS VST3 Standalone)
 endif()
 
+set(CHORDSMITH_UI_SOURCES
+    Source/Ui/WindowPlacement.cpp
+    Source/Ui/WindowRecovery.cpp)
+
+if(APPLE)
+    list(APPEND CHORDSMITH_UI_SOURCES Source/Ui/WindowRecovery_mac.mm)
+endif()
+
 juce_add_plugin(Chordsmith
     COMPANY_NAME "Relyea"
     BUNDLE_ID com.relyea.chordsmith
@@ -81,7 +91,8 @@ juce_add_plugin(Chordsmith
 
 target_sources(Chordsmith PRIVATE
     Source/PluginProcessor.cpp
-    Source/PluginEditor.cpp)
+    Source/PluginEditor.cpp
+    ${CHORDSMITH_UI_SOURCES})
 
 target_compile_definitions(Chordsmith PUBLIC
     JUCE_WEB_BROWSER=0
@@ -100,7 +111,8 @@ target_link_libraries(Chordsmith
 add_executable(ChordsmithShot
     Source/ShotMain.cpp
     Source/PluginProcessor.cpp
-    Source/PluginEditor.cpp)
+    Source/PluginEditor.cpp
+    ${CHORDSMITH_UI_SOURCES})
 target_compile_definitions(ChordsmithShot PRIVATE
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0

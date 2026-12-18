@@ -14,6 +14,8 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    void parentHierarchyChanged() override;
+    void visibilityChanged() override;
     bool keyPressed (const juce::KeyPress&) override;
 
 private:
@@ -30,6 +32,8 @@ private:
     void layoutChordCards();
     juce::File makeDragFile (chordsmith::Part part);
     void exportMidi();
+    void scheduleWindowRecovery();
+    void recoverWindowIfNeeded();
 
     ChordsmithProcessor& processor;
     Laf* laf = nullptr;
@@ -60,6 +64,8 @@ private:
 
     uint32_t seenGeneration = 0;
     bool refreshing = false;
+    bool recoveryScheduled = false;
+    bool recoveringWindow = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ChordsmithEditor)
 };

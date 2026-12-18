@@ -1,5 +1,7 @@
 #include "Theory/MusicTheory.h"
+#include "Ui/WindowPlacement.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -157,10 +159,234 @@ bool pcsEqual (const std::vector<int>& got, std::initializer_list<int> exp)
     return true;
 }
 
+chordsmith::PlacementInput windowOn (chordsmith::ScreenRect frame, int titleHeight, int minW = 1100, int minH = 700)
+{
+    chordsmith::PlacementInput input;
+    input.frame = frame;
+    input.editorBounds = frame;
+    const int title = std::max (1, std::min (titleHeight, frame.h));
+    input.titleBar = { frame.x, frame.y, frame.w, title };
+    input.editorMinWidth = minW;
+    input.editorMinHeight = minH;
+    return input;
+}
+
+void testWindowPlacement()
+{
+    using chordsmith::ScreenRect;
+    using chordsmith::WorkArea;
+
+    const WorkArea laptop { { 0, 25, 1440, 800 }, true };
+    const WorkArea side { { 1440, 0, 1920, 1080 }, false };
+    const WorkArea displays[] = { laptop, side };
+
+    // Reachable on the secondary display, including a window that hangs off its right edge.
+    {
+        const auto hung = windowOn ({ 2500, 80, 1280, 820 }, 28);
+        const auto plan = chordsmith::planWindowPlacement (hung, displays, 2);
+        CHECK (! plan.moveFrame);
+        CHECK (plan.titleReachable);
+        CHECK (! plan.resizeEditor);
+    }
+
+    // Fully on the left-hand monitor, which is not the primary.
+    {
+        const WorkArea left { { -1920, 0, 1920, 1080 }, false };
+        const WorkArea primary { { 0, 0, 1920, 1080 }, true };
+        const WorkArea pair[] = { primary, left };
+        const auto plan = chordsmith::planWindowPlacement (windowOn ({ -1500, 100, 800, 600 }, 28, 640, 480), pair, 2);
+        CHECK (! plan.moveFrame);
+        CHECK (plan.titleReachable);
+    }
+
+    // Saved on a disconnected ultrawide: completely off every work area, so it
+    // is centered on the nearest (only) display rather than left at the edge.
+    {
+        const auto plan = chordsmith::planWindowPlacement (windowOn ({ 5000, 100, 1000, 600 }, 28, 640, 480), &laptop, 1);
+        CHECK (plan.moveFrame);
+        CHECK (! plan.titleReachable);
+        CHECK (plan.frame.w == 1000);
+        CHECK (plan.frame.h == 600);
+        CHECK (plan.frame.x == laptop.bounds.x + (laptop.bounds.w - 1000) / 2);
+        CHECK (plan.frame.y == laptop.bounds.y + (laptop.bounds.h - 600) / 2);
+        CHECK (! plan.resizeEditor);
+    }
+
+    // Closer to the secondary display than the primary when nothing intersects.
+    {
+        const auto plan = chordsmith::planWindowPlacement (windowOn ({ 4000, 40, 800, 600 }, 28, 640, 480), displays, 2);
+        CHECK (plan.moveFrame);
+        CHECK (plan.frame.x >= side.bounds.x);
+        CHECK (plan.frame.right() <= side.bounds.right());
+        CHECK (plan.frame.y >= side.bounds.y);
+        CHECK (plan.frame.bottom() <= side.bounds.bottom());
+    }
+
+    // Only a sliver of the title bar remains on screen: nudge onto that display.
+    {
+        const WorkArea desk { { 0, 0, 1920, 1080 }, true };
+        const auto plan = chordsmith::planWindowPlacement (windowOn ({ 1900, 100, 1280, 820 }, 22), &desk, 1);
+        CHECK (plan.moveFrame);
+        CHECK (! plan.titleReachable);
+        CHECK (plan.frame == (ScreenRect { 1920 - 1280, 100, 1280, 820 }));
+
+        // 80px of the title bar is enough to grab; one pixel less is not.
+        const auto reachable = chordsmith::planWindowPlacement (windowOn ({ 1920 - 80, 100, 1280, 820 }, 22), &desk, 1);
+        CHECK (! reachable.moveFrame);
+        CHECK (reachable.titleReachable);
+        const auto shortGrab = chordsmith::planWindowPlacement (windowOn ({ 1920 - 79, 100, 1280, 820 }, 22), &desk, 1);
+        CHECK (shortGrab.moveFrame);
+        CHECK (! shortGrab.titleReachable);
+
+        // Four pixels of the title bar peeking under the top edge is not a grab.
+        const auto peeking = chordsmith::planWindowPlacement (windowOn ({ 100, -18, 1280, 820 }, 22), &desk, 1);
+        CHECK (peeking.moveFrame);
+        CHECK (! peeking.titleReachable);
+        CHECK (peeking.frame.y == 0);
+        CHECK (peeking.frame.x == 100);
+    }
+
+    // Title bar still has a comfortable grab, even though the body hangs off.
+    {
+        const auto plan = chordsmith::planWindowPlacement (windowOn ({ 3000, 40, 1280, 820 }, 28), &side, 1);
+        CHECK (! plan.moveFrame);
+        CHECK (plan.titleReachable);
+    }
+
+    // Title bar is up in the menu bar. The body is on screen, but it cannot be dragged.
+    {
+        const auto plan = chordsmith::planWindowPlacement (windowOn ({ 100, 0, 1280, 700 }, 22, 640, 480), &laptop, 1);
+        CHECK (plan.moveFrame);
+        CHECK (plan.frame.y == laptop.bounds.y);
+        CHECK (plan.frame.x == 100);
+        CHECK (plan.frame.h == 700);
+    }
+
+    // Default size is taller than the only work area: shrink and keep the resize floor.
+    {
+        const WorkArea small { { 0, 40, 1280, 720 }, true };
+        const auto plan = chordsmith::planWindowPlacement (windowOn ({ 10, 40, 1280, 820 }, 28), &small, 1);
+        CHECK (plan.moveFrame);
+        CHECK (plan.titleReachable);
+        CHECK (plan.frame.w == 1280);
+        CHECK (plan.frame.h == 720);
+        CHECK (plan.frame.x == 0);
+        CHECK (plan.frame.y == 40);
+        CHECK (plan.resizeEditor);
+        CHECK (plan.editorWidth == 1280);
+        CHECK (plan.editorHeight == 720);
+        CHECK (plan.editorMinWidth == 1100);
+        CHECK (plan.editorMinHeight == 700);
+    }
+
+    // Work area smaller than the nominal minimum: the window may go below that minimum.
+    {
+        const WorkArea tiny { { 0, 0, 1000, 600 }, true };
+        const auto plan = chordsmith::planWindowPlacement (windowOn ({ 0, 0, 1280, 820 }, 28), &tiny, 1);
+        CHECK (plan.moveFrame);
+        CHECK (plan.frame.w == 1000);
+        CHECK (plan.frame.h == 600);
+        CHECK (plan.resizeEditor);
+        CHECK (plan.editorWidth == 1000);
+        CHECK (plan.editorHeight == 600);
+        CHECK (plan.editorMinWidth == 1000);
+        CHECK (plan.editorMinHeight == 600);
+    }
+
+    // A window that genuinely spans two monitors is left where it is.
+    {
+        const WorkArea left { { 0, 0, 1920, 1080 }, true };
+        const WorkArea right { { 1920, 0, 1920, 1080 }, false };
+        const WorkArea pair[] = { left, right };
+        const auto plan = chordsmith::planWindowPlacement (windowOn ({ 100, 100, 3000, 800 }, 28, 640, 480), pair, 2);
+        CHECK (! plan.moveFrame);
+        CHECK (plan.titleReachable);
+    }
+
+    // Docked inside a much larger host window: never steal that window.
+    {
+        auto docked = windowOn ({ -4000, -200, 3000, 1800 }, 28);
+        docked.editorBounds = { -3600, -80, 1280, 820 };
+        const auto plan = chordsmith::planWindowPlacement (docked, &laptop, 1);
+        CHECK (! plan.moveFrame);
+        CHECK (! plan.resizeEditor);
+    }
+
+    // Coordinate mismatch between the editor and the frame: do nothing.
+    {
+        auto mismatch = windowOn ({ 5000, 5000, 400, 300 }, 28, 200, 150);
+        mismatch.editorBounds = { 0, 0, 400, 300 };
+        const auto plan = chordsmith::planWindowPlacement (mismatch, &laptop, 1);
+        CHECK (! plan.moveFrame);
+    }
+
+    // No editor yet, or no displays: do nothing.
+    {
+        auto pending = windowOn ({ 10, 10, 800, 600 }, 28, 640, 480);
+        pending.editorBounds = {};
+        CHECK (! chordsmith::planWindowPlacement (pending, &laptop, 1).moveFrame);
+        CHECK (! chordsmith::planWindowPlacement (windowOn ({ 5000, 0, 800, 600 }, 28, 640, 480), nullptr, 0).moveFrame);
+    }
+
+    // A floating host chrome that is not the plugin view still gets moved, but the
+    // editor component is not resized to match that larger window.
+    {
+        auto loose = windowOn ({ 4000, 100, 1600, 1000 }, 28);
+        loose.editorBounds = { 4010, 180, 1280, 820 };
+        const auto plan = chordsmith::planWindowPlacement (loose, &laptop, 1);
+        CHECK (plan.moveFrame);
+        CHECK (! plan.resizeEditor);
+        CHECK (plan.frame.right() <= laptop.bounds.right());
+        CHECK (plan.frame.bottom() <= laptop.bounds.bottom());
+    }
+
+    // Fixed aspect ratio is preserved while fitting a smaller work area.
+    {
+        const WorkArea square { { 0, 0, 800, 800 }, true };
+        auto wide = windowOn ({ -2000, 0, 1000, 500 }, 20, 200, 100);
+        wide.aspect = 2.f;
+        const auto plan = chordsmith::planWindowPlacement (wide, &square, 1);
+        CHECK (plan.moveFrame);
+        CHECK (plan.frame.w == 800);
+        CHECK (plan.frame.h == 400);
+        CHECK (plan.frame.x == (800 - 800) / 2);
+        CHECK (plan.frame.y == (800 - 400) / 2);
+    }
+
+    // Initial content size stays at the default when any connected display can hold it,
+    // and shrinks only when every display is smaller.
+    {
+        const auto open = chordsmith::fitContentToWorkAreas (1280, 820, 1100, 700, 2200, 1500, displays, 2, 0, 40);
+        CHECK (open.width == 1280);
+        CHECK (open.height == 820);
+        CHECK (open.minWidth == 1100);
+        CHECK (open.minHeight == 700);
+
+        const auto cramped = chordsmith::fitContentToWorkAreas (1280, 820, 1100, 700, 2200, 1500, &laptop, 1, 0, 40);
+        CHECK (cramped.width == 1280);
+        CHECK (cramped.height == 800 - 40);
+        CHECK (cramped.minWidth == 1100);
+        CHECK (cramped.minHeight == 700);
+
+        const WorkArea tiny { { 0, 0, 1000, 640 }, true };
+        const auto tighter = chordsmith::fitContentToWorkAreas (1280, 820, 1100, 700, 2200, 1500, &tiny, 1, 0, 40);
+        CHECK (tighter.width == 1000);
+        CHECK (tighter.height == 600);
+        CHECK (tighter.minWidth == 1000);
+        CHECK (tighter.minHeight == 600);
+
+        const auto headless = chordsmith::fitContentToWorkAreas (1280, 820, 1100, 700, 2200, 1500, nullptr, 0, 0, 40);
+        CHECK (headless.width == 1280);
+        CHECK (headless.height == 820);
+    }
+}
+
 } // namespace
 
 int main()
 {
+    testWindowPlacement();
+
     using namespace chordsmith;
 
     int iv[8] = {};
@@ -451,6 +677,6 @@ int main()
         std::cerr << failures << " failure(s)\n";
         return 1;
     }
-    std::cout << "Chordsmith theory tests passed\n";
+    std::cout << "Chordsmith tests passed\n";
     return 0;
 }
