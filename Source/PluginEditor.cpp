@@ -1,6 +1,17 @@
 #include "PluginEditor.h"
+#include "Ui/WindowRecovery.h"
 
 namespace {
+constexpr int kEditorWidth = 1280;
+constexpr int kEditorHeight = 820;
+constexpr int kEditorMinWidth = 1100;
+constexpr int kEditorMinHeight = 700;
+constexpr int kEditorMaxWidth = 2200;
+constexpr int kEditorMaxHeight = 1500;
+// Title bar and borders outside the editor. The deferred check measures the
+// real frame; this only keeps the first size from exceeding a small display.
+constexpr int kEstimatedTitleChrome = 40;
+
 juce::Font uiFont (float size, bool bold = false)
 {
     auto options = juce::FontOptions (size);
@@ -240,10 +251,29 @@ ChordsmithEditor::ChordsmithEditor (ChordsmithProcessor& p)
 
     processor.addChangeListener (this);
     refresh();
-    setSize (1280, 820);
+
+    chordsmith::WorkArea workAreas[16];
+    const int displayCount = chordsmith::collectDisplayWorkAreas (workAreas, 16);
+    const auto fitted = chordsmith::fitContentToWorkAreas (kEditorWidth, kEditorHeight,
+                                                          kEditorMinWidth, kEditorMinHeight,
+                                                          kEditorMaxWidth, kEditorMaxHeight,
+                                                          workAreas, displayCount,
+                                                          0, kEstimatedTitleChrome);
+    setSize (fitted.width, fitted.height);
     setResizable (true, true);
-    setResizeLimits (1100, 700, 2200, 1500);
+    setResizeLimits (fitted.minWidth, fitted.minHeight, kEditorMaxWidth, kEditorMaxHeight);
     startTimerHz (30);
+
+    // The host may not have parented the editor yet. Check again on the next
+    // turn, once a DAW has had a chance to attach its window.
+    juce::Component::SafePointer<ChordsmithEditor> safe (this);
+    if (auto* manager = juce::MessageManager::getInstanceWithoutCreating())
+        if (manager->isThisTheMessageThread())
+            juce::MessageManager::callAsync ([safe]
+            {
+                if (safe != nullptr)
+                    safe->scheduleWindowRecovery();
+            });
 }
 
 ChordsmithEditor::~ChordsmithEditor()
@@ -695,6 +725,78 @@ void ChordsmithEditor::resized()
 
     if (roll != nullptr)
         roll->setBounds (area.reduced (0, 6));
+}
+
+void ChordsmithEditor::parentHierarchyChanged()
+{
+    juce::AudioProcessorEditor::parentHierarchyChanged();
+    scheduleWindowRecovery();
+}
+
+void ChordsmithEditor::visibilityChanged()
+{
+    juce::AudioProcessorEditor::visibilityChanged();
+    if (isShowing())
+        scheduleWindowRecovery();
+}
+
+void ChordsmithEditor::scheduleWindowRecovery()
+{
+    // One burst per show. Hosts apply the saved screen position just after the
+    // editor is attached, so a synchronous correction is overwritten. Later
+    // passes only move a window that is still unreachable or too large for the
+    // display it landed on, and then this stops. Drags and resizes after that
+    // are left alone.
+    if (recoveringWindow || recoveryScheduled || ! isShowing() || getPeer() == nullptr)
+        return;
+
+    recoveryScheduled = true;
+    juce::Component::SafePointer<ChordsmithEditor> safe (this);
+
+    juce::MessageManager::callAsync ([safe]
+    {
+        if (safe != nullptr)
+            safe->recoverWindowIfNeeded();
+    });
+
+    juce::Timer::callAfterDelay (250, [safe]
+    {
+        if (safe != nullptr)
+            safe->recoverWindowIfNeeded();
+    });
+
+    juce::Timer::callAfterDelay (700, [safe]
+    {
+        if (safe == nullptr)
+            return;
+        safe->recoverWindowIfNeeded();
+        safe->recoveryScheduled = false;
+    });
+}
+
+void ChordsmithEditor::recoverWindowIfNeeded()
+{
+    if (recoveringWindow || ! isShowing() || getPeer() == nullptr)
+        return;
+
+    const juce::ScopedValueSetter<bool> guard (recoveringWindow, true);
+
+    float aspect = 0.f;
+    if (auto* constrainer = getConstrainer())
+    {
+        const auto fixed = constrainer->getFixedAspectRatio();
+        if (fixed > 0.0)
+            aspect = static_cast<float> (fixed);
+    }
+
+    chordsmith::recoverTopLevelWindow (*this,
+                                      { kEditorMinWidth, kEditorMinHeight },
+                                      aspect,
+                                      [this] (int width, int height, int minWidth, int minHeight)
+                                      {
+                                          setResizeLimits (minWidth, minHeight, kEditorMaxWidth, kEditorMaxHeight);
+                                          setSize (width, height);
+                                      });
 }
 
 void ChordsmithEditor::timerCallback()
